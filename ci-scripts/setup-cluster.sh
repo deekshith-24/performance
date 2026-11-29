@@ -25,7 +25,6 @@ DEPLOYMENT_RESULTS_WATCHER_CONTROLLER_TYPE="${DEPLOYMENT_RESULTS_WATCHER_CONTROL
 
 # Loki stack configuration: https://access.redhat.com/solutions/7006859
 LOKI_STACK_SIZE="1x.demo" # Other options: 1x.demo, 1x.small, 1x.extra-small
-LOKI_IMAGE="${LOKI_IMAGE:-}"
 LOKI_QUERIER_REPLICAS="${LOKI_QUERIER_REPLICAS:-1}"
 LOKI_INGESTION_RATE_MB="${LOKI_INGESTION_RATE_MB:-}"
 LOKI_INGESTION_BURST_MB="${LOKI_INGESTION_BURST_MB:-}"
@@ -738,36 +737,17 @@ metadata:
   name: cluster-logging
   namespace: openshift-operators-redhat
 EOF
-        if [[ -n "${LOKI_OPERATOR_SOURCE:-}" || -n "${LOKI_OPERATOR_CHANNEL:-}" ]]; then
-            if [[ -z "${LOKI_OPERATOR_SOURCE:-}" || -z "${LOKI_OPERATOR_CHANNEL:-}" ]]; then
-                fatal "Set both LOKI_OPERATOR_SOURCE and LOKI_OPERATOR_CHANNEL to select a Loki Operator catalog and channel"
-            fi
-            LOKI_SOURCE="$LOKI_OPERATOR_SOURCE"
-            LOKI_CHANNEL="$LOKI_OPERATOR_CHANNEL"
-        else
-            # Prefer defaultChannel, then stable, then alpha, then the first available channel.
-            LOKI_MANIFEST=$(oc get packagemanifest loki-operator -o json 2>/dev/null)
-            LOKI_CHANNEL=$(echo "$LOKI_MANIFEST" | jq -r '
-              .status.defaultChannel //
-              (.status.channels[] | select(.name == "stable") | .name) //
-              (.status.channels[] | select(.name == "alpha") | .name) //
-              (.status.channels[0].name) //
-              empty')
-            LOKI_SOURCE=$(echo "$LOKI_MANIFEST" | jq -r '.status.catalogSource')
-            if [[ -z "$LOKI_CHANNEL" ]]; then
-                echo "ERROR: Could not determine channel for loki-operator. Available channels: $(echo "$LOKI_MANIFEST" | jq -r '.status.channels[].name' | tr '\n' ' ' || echo 'none')"
-                exit 1
-            fi
+        if ! loki_default_channel=$(oc -n openshift-marketplace get packagemanifests \
+            --selector=catalog=redhat-operators --field-selector=metadata.name=loki-operator -o json |
+            jq -er '
+                .items[] | select(.status.catalogSource == "redhat-operators")
+                | .status.defaultChannel | strings | select(length > 0)
+            '); then
+            fatal "Could not determine the default Loki Operator channel in catalog redhat-operators"
         fi
-        info "Using loki-operator channel: $LOKI_CHANNEL from source: $LOKI_SOURCE"
+        info "Using loki-operator channel: $loki_default_channel from source: redhat-operators"
 
         # Create Subscription for installing Loki Operator
-        loki_subscription_config=""
-        if [ -n "$LOKI_IMAGE" ]; then
-            info "Using Loki image $LOKI_IMAGE"
-            loki_subscription_config="  config: $(jq -cn --arg image "$LOKI_IMAGE" \
-                '{env: [{name: "RELATED_IMAGE_LOKI", value: $image}]}')"
-        fi
         oc apply -f - <<EOF
 apiVersion: operators.coreos.com/v1alpha1
 kind: Subscription
@@ -775,11 +755,10 @@ metadata:
   name: loki-operator
   namespace: openshift-operators-redhat
 spec:
-  channel: $LOKI_CHANNEL
+  channel: $loki_default_channel
   name: loki-operator
-  source: $LOKI_SOURCE
+  source: redhat-operators
   sourceNamespace: openshift-marketplace
-$loki_subscription_config
 EOF
 
         echo "Checking for InstallPlan..."
@@ -792,9 +771,7 @@ EOF
 
         wait_for_entity_by_selector 300 openshift-operators-redhat pod name=loki-operator-controller-manager
         kubectl -n openshift-operators-redhat wait --for=condition=ready --timeout=300s pod -l name=loki-operator-controller-manager
-        if [ -n "${LOKI_OPERATOR_SOURCE:-}" ]; then
-            info "Installed Loki Operator CSV: $(oc -n openshift-operators-redhat get subscription loki-operator -o jsonpath='{.status.installedCSV}')"
-        fi
+        info "Installed Loki Operator CSV: $(oc -n openshift-operators-redhat get subscription loki-operator -o jsonpath='{.status.installedCSV}')"
 
         # Create OperatorGroup for installing openshift-logging
         cat <<EOF | oc apply -f -
@@ -879,17 +856,6 @@ $loki_ingestion_limits
   tenants:
     mode: openshift-logging
 EOF
-
-        if [ -n "$LOKI_IMAGE" ]; then
-            for component in querier query-frontend; do
-                wait_for_entity_by_selector 300 openshift-logging deployment \
-                    "app.kubernetes.io/instance=logging-loki,app.kubernetes.io/component=$component" 1
-                kubectl -n openshift-logging wait "deployment/logging-loki-$component" \
-                    --for="jsonpath={.spec.template.spec.containers[?(@.name==\"loki-$component\")].image}=$LOKI_IMAGE" \
-                    --timeout=300s
-                kubectl -n openshift-logging rollout status "deployment/logging-loki-$component" --timeout=300s
-            done
-        fi
 
         if [ "$LOKI_QUERIER_REPLICAS" != "1" ]; then
             info "Waiting for $LOKI_QUERIER_REPLICAS Loki querier replicas"
