@@ -738,18 +738,26 @@ metadata:
   name: cluster-logging
   namespace: openshift-operators-redhat
 EOF
-        # Prefer defaultChannel, then stable, then alpha, then first available (alpha may be removed in newer OCP)
-        LOKI_MANIFEST=$(oc get packagemanifest loki-operator -o json 2>/dev/null)
-        LOKI_CHANNEL=$(echo "$LOKI_MANIFEST" | jq -r '
-          .status.defaultChannel //
-          (.status.channels[] | select(.name == "stable") | .name) //
-          (.status.channels[] | select(.name == "alpha") | .name) //
-          (.status.channels[0].name) //
-          empty')
-        LOKI_SOURCE=$(echo "$LOKI_MANIFEST" | jq -r '.status.catalogSource')
-        if [[ -z "$LOKI_CHANNEL" ]]; then
-          echo "ERROR: Could not determine channel for loki-operator. Available channels: $(echo "$LOKI_MANIFEST" | jq -r '.status.channels[].name' | tr '\n' ' ' || echo 'none')"
-          exit 1
+        if [[ -n "${LOKI_OPERATOR_SOURCE:-}" || -n "${LOKI_OPERATOR_CHANNEL:-}" ]]; then
+            if [[ -z "${LOKI_OPERATOR_SOURCE:-}" || -z "${LOKI_OPERATOR_CHANNEL:-}" ]]; then
+                fatal "Set both LOKI_OPERATOR_SOURCE and LOKI_OPERATOR_CHANNEL to select a Loki Operator catalog and channel"
+            fi
+            LOKI_SOURCE="$LOKI_OPERATOR_SOURCE"
+            LOKI_CHANNEL="$LOKI_OPERATOR_CHANNEL"
+        else
+            # Prefer defaultChannel, then stable, then alpha, then the first available channel.
+            LOKI_MANIFEST=$(oc get packagemanifest loki-operator -o json 2>/dev/null)
+            LOKI_CHANNEL=$(echo "$LOKI_MANIFEST" | jq -r '
+              .status.defaultChannel //
+              (.status.channels[] | select(.name == "stable") | .name) //
+              (.status.channels[] | select(.name == "alpha") | .name) //
+              (.status.channels[0].name) //
+              empty')
+            LOKI_SOURCE=$(echo "$LOKI_MANIFEST" | jq -r '.status.catalogSource')
+            if [[ -z "$LOKI_CHANNEL" ]]; then
+                echo "ERROR: Could not determine channel for loki-operator. Available channels: $(echo "$LOKI_MANIFEST" | jq -r '.status.channels[].name' | tr '\n' ' ' || echo 'none')"
+                exit 1
+            fi
         fi
         info "Using loki-operator channel: $LOKI_CHANNEL from source: $LOKI_SOURCE"
 
@@ -784,6 +792,9 @@ EOF
 
         wait_for_entity_by_selector 300 openshift-operators-redhat pod name=loki-operator-controller-manager
         kubectl -n openshift-operators-redhat wait --for=condition=ready --timeout=300s pod -l name=loki-operator-controller-manager
+        if [ -n "${LOKI_OPERATOR_SOURCE:-}" ]; then
+            info "Installed Loki Operator CSV: $(oc -n openshift-operators-redhat get subscription loki-operator -o jsonpath='{.status.installedCSV}')"
+        fi
 
         # Create OperatorGroup for installing openshift-logging
         cat <<EOF | oc apply -f -
