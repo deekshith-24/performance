@@ -25,6 +25,7 @@ DEPLOYMENT_RESULTS_WATCHER_CONTROLLER_TYPE="${DEPLOYMENT_RESULTS_WATCHER_CONTROL
 
 # Loki stack configuration: https://access.redhat.com/solutions/7006859
 LOKI_STACK_SIZE="1x.demo" # Other options: 1x.demo, 1x.small, 1x.extra-small
+LOKI_IMAGE="${LOKI_IMAGE:-}"
 LOKI_QUERIER_REPLICAS="${LOKI_QUERIER_REPLICAS:-1}"
 LOKI_INGESTION_RATE_MB="${LOKI_INGESTION_RATE_MB:-}"
 LOKI_INGESTION_BURST_MB="${LOKI_INGESTION_BURST_MB:-}"
@@ -753,6 +754,12 @@ EOF
         info "Using loki-operator channel: $LOKI_CHANNEL from source: $LOKI_SOURCE"
 
         # Create Subscription for installing Loki Operator
+        loki_subscription_config=""
+        if [ -n "$LOKI_IMAGE" ]; then
+            info "Using Loki image $LOKI_IMAGE"
+            loki_subscription_config="  config: $(jq -cn --arg image "$LOKI_IMAGE" \
+                '{env: [{name: "RELATED_IMAGE_LOKI", value: $image}]}')"
+        fi
         oc apply -f - <<EOF
 apiVersion: operators.coreos.com/v1alpha1
 kind: Subscription
@@ -764,7 +771,7 @@ spec:
   name: loki-operator
   source: $LOKI_SOURCE
   sourceNamespace: openshift-marketplace
-
+$loki_subscription_config
 EOF
 
         echo "Checking for InstallPlan..."
@@ -861,6 +868,17 @@ $loki_ingestion_limits
   tenants:
     mode: openshift-logging
 EOF
+
+        if [ -n "$LOKI_IMAGE" ]; then
+            for component in querier query-frontend; do
+                wait_for_entity_by_selector 300 openshift-logging deployment \
+                    "app.kubernetes.io/instance=logging-loki,app.kubernetes.io/component=$component" 1
+                kubectl -n openshift-logging wait "deployment/logging-loki-$component" \
+                    --for="jsonpath={.spec.template.spec.containers[?(@.name==\"loki-$component\")].image}=$LOKI_IMAGE" \
+                    --timeout=300s
+                kubectl -n openshift-logging rollout status "deployment/logging-loki-$component" --timeout=300s
+            done
+        fi
 
         if [ "$LOKI_QUERIER_REPLICAS" != "1" ]; then
             info "Waiting for $LOKI_QUERIER_REPLICAS Loki querier replicas"
