@@ -49,6 +49,7 @@ def settings(env):
         raise ValueError("Concurrent reads require RUN_LOCUST=true")
     if env.get("LOCUST_SCENARIO"):
         raise ValueError("Remove LOCUST_SCENARIO: the test scenario selects the read workload")
+    repeat_cycles = env.get("TEST_SCENARIO") != "compile"
     scenarios = list(ENDPOINTS)
     duration = env.get("LOCUST_DURATION", "5m")
     match = re.fullmatch(r"([1-9][0-9]*)([hms]?)", duration)
@@ -66,7 +67,7 @@ def settings(env):
     if delay + len(scenarios) * iteration_budget(seconds) >= total - stop_before:
         raise ValueError("TOTAL_TIMEOUT must fit warm-up, one round of the selected reads "
                          "with startup/cleanup allowances, and LOCUST_STOP_BEFORE_END")
-    return dict(scenarios=scenarios, duration=duration, duration_seconds=seconds,
+    return dict(scenarios=scenarios, repeat_cycles=repeat_cycles, duration=duration, duration_seconds=seconds,
                 start_delay_seconds=delay, stop_before_end_seconds=stop_before,
                 ingestion_seconds=total,
                 users=users, workers=workers, spawn_rate=spawn,
@@ -347,7 +348,8 @@ def run(config, parent_pid):
             check_parent()
             time.sleep(1)
         state["status"] = "running"
-        for scenario in cycle(config["scenarios"]):
+        scenarios = cycle(config["scenarios"]) if config["repeat_cycles"] else config["scenarios"]
+        for scenario in scenarios:
             check_parent()
             if time.time() + iteration_budget(config["duration_seconds"]) >= cutoff:
                 state["stop_reason"] = "Insufficient time for another full iteration before the read cutoff"

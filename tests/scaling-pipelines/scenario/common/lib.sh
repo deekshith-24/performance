@@ -375,8 +375,13 @@ function run_locust() {
         cleanup_locust "$SCENARIO" || return $?
 
         # Create a ConfigMap from the scenario file FIRST (operator will check for it immediately)
-        local locust_files=(--from-file="scenario/$TEST_SCENARIO/locust/${SCENARIO}.py")
-        local auth_helper="scenario/$TEST_SCENARIO/locust/results_auth.py"
+        local locust_client_scenario="$TEST_SCENARIO"
+        if [ "$TEST_SCENARIO" == "compile" ]; then
+            locust_client_scenario=timebased-sign-pruner
+        fi
+        local locust_dir="scenario/$locust_client_scenario/locust"
+        local locust_files=(--from-file="$locust_dir/${SCENARIO}.py")
+        local auth_helper="$locust_dir/results_auth.py"
         if [ -f "$auth_helper" ]; then
             locust_files+=(--from-file="$auth_helper")
         elif [ "$RESULTS_AUTH_ENABLED" == "true" ]; then
@@ -405,7 +410,7 @@ function run_locust() {
         local locust_log_status=1
         local locust_log_attempt
         local locust_log_attempts=1
-        if [ "$LOCUST_RUN_PHASE" == "concurrent" ]; then
+        if [ "$locust_client_scenario" == "timebased-sign-pruner" ] && [ "$LOCUST_RUN_PHASE" == "concurrent" ]; then
             locust_log_attempts=3
         fi
         for ((locust_log_attempt=1; locust_log_attempt<=locust_log_attempts; locust_log_attempt++)); do
